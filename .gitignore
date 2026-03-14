@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Build output
+dist/
+build/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+*.resolved
+
+# IDE
+.vscode/
+.idea/
+
+# Test coverage
+coverage/
+
+# Drizzle
+drizzle/meta/
+
+# AI Workflow System (proprietary — do not publish)
+.agent/workflows/
+
+# Internal project planning
+docs/progress.md
+docs/*PRD*.md
+docs/*prd*.md

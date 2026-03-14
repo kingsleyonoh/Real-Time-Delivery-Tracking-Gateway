@@ -1,0 +1,17 @@
+node_modules
+npm-debug.log*
+.git
+.gitignore
+.env
+.env.*
+.agent/
+docs/
+tests/
+coverage/
+*.md
+!README.md
+.vscode/
+.idea/
+*.tsbuildinfo
+Thumbs.db
+.DS_Store
