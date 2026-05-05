@@ -20,8 +20,10 @@
   "dependencies": {
     "drizzle-orm": "^0.45.2",
     "fastify": "^5.0.0",
+    "fastify-plugin": "^5.1.0",
     "pg": "^8.0.0",
-    "pino": "^10.3.1"
+    "pino": "^10.3.1",
+    "redis": "^5.12.1"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
