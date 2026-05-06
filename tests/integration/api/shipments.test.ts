@@ -167,12 +167,12 @@ describe("shipments API", () => {
 
     const firstPage = await server.inject({
       method: "GET",
-      url: `/api/shipments?carrier=dhl&status=registered&created_after=2026-05-05T06:00:00.000Z&page_size=1`,
+      url: `/api/shipments?carrier=dhl&status=registered&created_after=2026-05-05T06:00:00.000Z&created_before=2026-05-05T09:30:00.000Z&page_size=1`,
       headers: { "x-api-key": apiKey }
     });
     const secondPage = await server.inject({
       method: "GET",
-      url: `/api/shipments?carrier=dhl&status=registered&page_size=1&cursor=${encodeURIComponent(firstPage.json().cursor)}`,
+      url: `/api/shipments?carrier=dhl&status=registered&created_after=2026-05-05T06:00:00.000Z&created_before=2026-05-05T09:30:00.000Z&page_size=1&cursor=${encodeURIComponent(firstPage.json().cursor)}`,
       headers: { "x-api-key": apiKey }
     });
 
