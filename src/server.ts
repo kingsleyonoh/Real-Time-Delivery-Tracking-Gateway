@@ -9,6 +9,7 @@ import { registerHealthRoutes, createPostgresHealthCheck, createRedisHealthCheck
 import { createApiKeyAuthMiddleware, type PublicRoute } from "@/api/middleware/auth.js";
 import { registerErrorHandler } from "@/api/middleware/error-handler.js";
 import { createRateLimitMiddleware, type RateLimitOptions } from "@/api/middleware/rate-limit.js";
+import { registerShipmentsRoutes } from "@/api/shipments.routes.js";
 import { loadConfig, type AppConfig } from "@/config.js";
 import { closeDatabaseClient, createDatabaseClient, type DatabaseClient } from "@/db/client.js";
 
@@ -55,6 +56,8 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
       redis: createRedisHealthCheck(config.redis.url)
     }
   });
+
+  await server.register(registerShipmentsRoutes, { databaseClient });
 
   for (const plugin of options.plugins ?? []) {
     await server.register(plugin);
