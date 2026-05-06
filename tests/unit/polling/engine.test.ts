@@ -1,0 +1,210 @@
+import { describe, expect, it, vi } from "vitest";
+import type { CarrierAdapter, NormalizedEvent } from "@/adapters/types.js";
+import type { ProcessTrackingEventInput, ProcessTrackingEventResult } from "@/events/processor.js";
+import { CarrierError } from "@/lib/errors.js";
+import {
+  createPollingEngine,
+  type CarrierPollingConfig,
+  type PollingEngineLogger
+} from "@/polling/engine.js";
+
+const carrierTimestamp = new Date("2026-05-06T10:00:00.000Z");
+
+function normalizedEvent(overrides: Partial<NormalizedEvent> = {}): NormalizedEvent {
+  const carrier = overrides.carrier ?? "dhl";
+  const trackingNumber = overrides.trackingNumber ?? "DHL-TRACK-1";
+  const carrierStatus = overrides.carrierStatus ?? "TRANSIT";
+
+  return {
+    carrier,
+    trackingNumber,
+    carrierStatus,
+    normalizedStatus: overrides.normalizedStatus ?? "in_transit",
+    description: overrides.description ?? "Processed at hub",
+    location: overrides.location ?? "Berlin, DE",
+    carrierTimestamp: overrides.carrierTimestamp ?? carrierTimestamp,
+    dedupKey:
+      overrides.dedupKey ??
+      `${carrier}:${trackingNumber}:${carrierStatus}:${carrierTimestamp.toISOString()}`
+  };
+}
+
+function pollingConfig(overrides: Partial<CarrierPollingConfig> = {}): CarrierPollingConfig {
+  return {
+    carrier: overrides.carrier ?? "dhl",
+    pollIntervalMs: overrides.pollIntervalMs ?? 60_000,
+    maxRetries: overrides.maxRetries ?? 2,
+    backoffBaseMs: overrides.backoffBaseMs ?? 1,
+    apiBaseUrl: overrides.apiBaseUrl ?? "https://carrier.example.test"
+  };
+}
+
+function logger(): PollingEngineLogger {
+  return {
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn()
+  };
+}
+
+describe("PollingEngine", () => {
+  it("starts one independent interval for each enabled carrier config", async () => {
+    const intervals: Array<{ intervalMs: number; run: () => void }> = [];
+    const log = logger();
+    const engine = createPollingEngine({
+      loadEnabledCarrierConfigs: async () => [
+        pollingConfig({ carrier: "dhl", pollIntervalMs: 1_000 }),
+        pollingConfig({ carrier: "dpd", pollIntervalMs: 2_000 })
+      ],
+      queryActiveShipments: async () => [],
+      adapters: {
+        dhl: { carrier: "dhl", track: vi.fn() },
+        dpd: { carrier: "dpd", track: vi.fn() }
+      },
+      processor: { process: vi.fn() },
+      logger: log,
+      intervalRunner: {
+        setInterval: (run, intervalMs) => {
+          intervals.push({ intervalMs, run });
+          return intervalMs;
+        },
+        clearInterval: vi.fn()
+      }
+    });
+
+    await engine.start();
+
+    expect(intervals.map((interval) => interval.intervalMs)).toEqual([1_000, 2_000]);
+    expect(log.info).toHaveBeenCalledWith(
+      expect.objectContaining({ carriersStarted: 2 }),
+      "Polling engine started"
+    );
+
+    engine.stop();
+  });
+
+  it("fails startup loudly when an enabled carrier has no registered adapter", async () => {
+    const engine = createPollingEngine({
+      loadEnabledCarrierConfigs: async () => [pollingConfig({ carrier: "gls" })],
+      queryActiveShipments: async () => [],
+      adapters: {},
+      processor: { process: vi.fn() },
+      logger: logger()
+    });
+
+    await expect(engine.start()).rejects.toThrow("No carrier adapter registered for gls");
+  });
+
+  it("polls active shipments, retries carrier calls, and processes returned events with shipment context", async () => {
+    const firstEvent = normalizedEvent({ trackingNumber: "DHL-1", dedupKey: "dedup-1" });
+    const duplicateEvent = normalizedEvent({ trackingNumber: "DHL-2", dedupKey: "dedup-2" });
+    const adapter: CarrierAdapter = {
+      carrier: "dhl",
+      track: vi
+        .fn()
+        .mockRejectedValueOnce(new CarrierError("temporary carrier failure", { carrier: "dhl" }))
+        .mockResolvedValueOnce([firstEvent])
+        .mockResolvedValueOnce([duplicateEvent])
+    };
+    const process = vi
+      .fn<(event: ProcessTrackingEventInput) => Promise<ProcessTrackingEventResult>>()
+      .mockResolvedValueOnce({
+        outcome: "processed",
+        projectionUpdated: true,
+        published: true
+      })
+      .mockResolvedValueOnce({
+        outcome: "duplicate",
+        projectionUpdated: false,
+        published: false
+      });
+    const log = logger();
+    const engine = createPollingEngine({
+      loadEnabledCarrierConfigs: async () => [pollingConfig({ carrier: "dhl", maxRetries: 1 })],
+      queryActiveShipments: async () => [
+        { id: "shipment-1", trackingNumber: "DHL-1" },
+        { id: "shipment-2", trackingNumber: "DHL-2" }
+      ],
+      adapters: { dhl: adapter },
+      processor: { process },
+      logger: log,
+      batchSize: 1,
+      sleep: async () => undefined
+    });
+
+    await engine.start();
+    const result = await engine.runCarrierCycle("dhl");
+
+    expect(result.status).toBe("completed");
+    expect(adapter.track).toHaveBeenCalledTimes(3);
+    expect(process).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shipmentId: "shipment-1",
+        trackingNumber: "DHL-1",
+        carrier: "dhl",
+        dedupKey: "dedup-1"
+      })
+    );
+    expect(process).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shipmentId: "shipment-2",
+        trackingNumber: "DHL-2",
+        carrier: "dhl",
+        dedupKey: "dedup-2"
+      })
+    );
+    expect(log.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        carrier: "dhl",
+        shipmentsPolled: 2,
+        eventsFound: 2,
+        eventsDeduplicated: 1,
+        errors: 1
+      }),
+      "Polling cycle summary"
+    );
+
+    engine.stop();
+  });
+
+  it("logs processor failures without crashing the carrier polling cycle", async () => {
+    const event = normalizedEvent({ dedupKey: "dedup-failed" });
+    const log = logger();
+    const engine = createPollingEngine({
+      loadEnabledCarrierConfigs: async () => [pollingConfig({ carrier: "dhl" })],
+      queryActiveShipments: async () => [{ id: "shipment-1", trackingNumber: "DHL-1" }],
+      adapters: { dhl: { carrier: "dhl", track: async () => [event] } },
+      processor: {
+        process: async () => ({
+          outcome: "failed",
+          dedupKey: "dedup-failed",
+          projectionUpdated: false,
+          published: false,
+          error: new Error("db write failed")
+        })
+      },
+      logger: log,
+      sleep: async () => undefined
+    });
+
+    await engine.start();
+    const result = await engine.runCarrierCycle("dhl");
+
+    expect(result).toMatchObject({
+      status: "completed",
+      value: {
+        carrier: "dhl",
+        shipmentsPolled: 1,
+        eventsFound: 1,
+        eventsDeduplicated: 0,
+        errors: 1
+      }
+    });
+    expect(log.error).toHaveBeenCalledWith(
+      expect.objectContaining({ carrier: "dhl", shipmentId: "shipment-1", dedupKey: "dedup-failed" }),
+      "Tracking event processing failed during poll cycle"
+    );
+
+    engine.stop();
+  });
+});
