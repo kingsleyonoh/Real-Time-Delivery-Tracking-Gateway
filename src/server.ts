@@ -10,6 +10,7 @@ import { createApiKeyAuthMiddleware, type PublicRoute } from "@/api/middleware/a
 import { registerErrorHandler } from "@/api/middleware/error-handler.js";
 import { createRateLimitMiddleware, type RateLimitOptions } from "@/api/middleware/rate-limit.js";
 import { registerShipmentsRoutes } from "@/api/shipments.routes.js";
+import { registerStatsRoutes } from "@/api/stats.routes.js";
 import { loadConfig, type AppConfig } from "@/config.js";
 import { closeDatabaseClient, createDatabaseClient, type DatabaseClient } from "@/db/client.js";
 
@@ -58,6 +59,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   });
 
   await server.register(registerShipmentsRoutes, { databaseClient });
+  await server.register(registerStatsRoutes, { databaseClient });
 
   for (const plugin of options.plugins ?? []) {
     await server.register(plugin);

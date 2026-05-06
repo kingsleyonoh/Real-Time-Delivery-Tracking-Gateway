@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import { type DatabaseClient } from "@/db/client.js";
 import { shipments, trackingEvents, type Carrier, type ShipmentStatus } from "@/db/schema.js";
@@ -188,6 +188,44 @@ async function getShipmentDetail(
   return { shipment, events };
 }
 
+async function ensureVisibleShipment(options: ShipmentRouteOptions, id: string): Promise<void> {
+  const [shipment] = await options.databaseClient.db
+    .select({ id: shipments.id })
+    .from(shipments)
+    .where(and(eq(shipments.id, id), isNull(shipments.deletedAt)))
+    .limit(1);
+
+  if (!shipment) {
+    throw new NotFoundError("Shipment not found");
+  }
+}
+
+async function getShipmentTimeline(
+  options: ShipmentRouteOptions,
+  id: string
+): Promise<TrackingEventRow[]> {
+  await ensureVisibleShipment(options, id);
+
+  return await options.databaseClient.db
+    .select()
+    .from(trackingEvents)
+    .where(eq(trackingEvents.shipmentId, id))
+    .orderBy(asc(trackingEvents.carrierTimestamp), asc(trackingEvents.id));
+}
+
+async function softDeleteShipment(options: ShipmentRouteOptions, id: string): Promise<void> {
+  const now = new Date();
+  const [deleted] = await options.databaseClient.db
+    .update(shipments)
+    .set({ deletedAt: now, updatedAt: now })
+    .where(and(eq(shipments.id, id), isNull(shipments.deletedAt)))
+    .returning({ id: shipments.id });
+
+  if (!deleted) {
+    throw new NotFoundError("Shipment not found");
+  }
+}
+
 export const registerShipmentsRoutes: FastifyPluginAsync<ShipmentRouteOptions> = async (server, options) => {
   server.post("/api/shipments", async (request, reply) => {
     const input = parseCreateShipmentBody(request.body);
@@ -214,5 +252,20 @@ export const registerShipmentsRoutes: FastifyPluginAsync<ShipmentRouteOptions> =
       ...serializeShipment(shipment),
       events: events.map(serializeTrackingEvent)
     };
+  });
+
+  server.get<{ Params: { id: string } }>("/api/shipments/:id/events", async (request) => {
+    const events = await getShipmentTimeline(options, request.params.id);
+
+    return {
+      events: events.map(serializeTrackingEvent),
+      order: "oldest_first"
+    };
+  });
+
+  server.delete<{ Params: { id: string } }>("/api/shipments/:id", async (request) => {
+    await softDeleteShipment(options, request.params.id);
+
+    return { deleted: true };
   });
 };

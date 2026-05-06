@@ -1,4 +1,10 @@
-import { shipments, type Carrier, type ShipmentStatus } from "@/db/schema.js";
+import {
+  shipments,
+  trackingEvents,
+  type Carrier,
+  type JsonObject,
+  type ShipmentStatus
+} from "@/db/schema.js";
 import type { DatabaseClient } from "@/db/client.js";
 
 export const databaseUrl =
@@ -76,6 +82,44 @@ export async function insertShipment(
 
   if (!row) {
     throw new Error("Failed to insert shipment fixture");
+  }
+
+  return row.id;
+}
+
+export async function insertTrackingEvent(
+  databaseClient: DatabaseClient,
+  input: {
+    shipmentId: string;
+    dedupKey: string;
+    carrier: Carrier;
+    carrierStatus: string;
+    normalizedStatus: ShipmentStatus;
+    carrierTimestamp: Date;
+    receivedAt?: Date;
+    location?: string | null;
+    description?: string | null;
+    rawPayload?: JsonObject;
+  }
+): Promise<string> {
+  const [row] = await databaseClient.db
+    .insert(trackingEvents)
+    .values({
+      shipmentId: input.shipmentId,
+      dedupKey: input.dedupKey,
+      carrier: input.carrier,
+      carrierStatus: input.carrierStatus,
+      normalizedStatus: input.normalizedStatus,
+      carrierTimestamp: input.carrierTimestamp,
+      receivedAt: input.receivedAt,
+      location: input.location ?? null,
+      description: input.description ?? null,
+      rawPayload: input.rawPayload ?? { source: "integration-test" }
+    })
+    .returning({ id: trackingEvents.id });
+
+  if (!row) {
+    throw new Error("Failed to insert tracking event fixture");
   }
 
   return row.id;
