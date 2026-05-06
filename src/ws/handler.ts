@@ -3,6 +3,12 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import type { RawData } from "ws";
 import { ValidationError } from "@/lib/errors.js";
 import {
+  createInMemoryWebSocketConnectionRegistry,
+  createRedisStreamBroadcaster,
+  type RedisStreamBroadcaster,
+  type WebSocketConnectionRegistry
+} from "./broadcaster.js";
+import {
   createRedisSubscriptionRegistry,
   type SubscriptionRegistry
 } from "./subscriptions.js";
@@ -38,6 +44,8 @@ export type RegisterWebSocketRoutesOptions = {
   maxConnections: number;
   heartbeatIntervalMs: number;
   registry?: SubscriptionRegistry;
+  connections?: WebSocketConnectionRegistry;
+  broadcaster?: RedisStreamBroadcaster;
 };
 
 function rawMessageToString(message: string | RawData): string {
@@ -215,11 +223,22 @@ async function handleClientMessage(
 export const registerWebSocketRoutes: FastifyPluginAsync<RegisterWebSocketRoutesOptions> = async (server, options) => {
   const validApiKeys = new Set(options.apiKeys);
   const registry = options.registry ?? createRedisSubscriptionRegistry({ redisUrl: options.redisUrl });
+  const connections = options.connections ?? createInMemoryWebSocketConnectionRegistry();
+  const broadcaster = options.broadcaster ?? createRedisStreamBroadcaster({
+    redisUrl: options.redisUrl,
+    subscriptions: registry,
+    connections,
+    logger: server.log
+  });
   const activeConnections = new Set<string>();
 
+  await broadcaster.start();
+
   server.addHook("onClose", async () => {
+    await broadcaster.stop();
     await Promise.all([...activeConnections].map((connectionId) => registry.removeConnection(connectionId)));
     activeConnections.clear();
+    connections.clear();
     await registry.close();
   });
 
@@ -250,6 +269,7 @@ export const registerWebSocketRoutes: FastifyPluginAsync<RegisterWebSocketRoutes
   }, (socket) => {
     const connectionId = randomUUID();
     activeConnections.add(connectionId);
+    connections.register(connectionId, socket);
     let cleaned = false;
 
     const cleanupConnection = async (): Promise<void> => {
@@ -259,6 +279,7 @@ export const registerWebSocketRoutes: FastifyPluginAsync<RegisterWebSocketRoutes
 
       cleaned = true;
       activeConnections.delete(connectionId);
+      connections.unregister(connectionId);
       await registry.removeConnection(connectionId);
     };
     const stopHeartbeat = startWebSocketHeartbeat(socket, {

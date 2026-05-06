@@ -1,7 +1,9 @@
 import { createClient, type RedisClientType } from "redis";
-import WebSocket from "ws";
+import WebSocket, { type RawData } from "ws";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { trackingEventsStreamName, type TrackingEventStreamPayload } from "@/events/stream.js";
 import { buildServer } from "@/server.js";
+import { wsBroadcasterGroupName } from "@/ws/broadcaster.js";
 import { apiKey, redisUrl, testConfig } from "../integration/api/shipments.helpers.js";
 
 const prefix = `B013_E2E_${process.pid}_${Date.now()}`;
@@ -33,6 +35,41 @@ function waitForJson(socket: WebSocket): Promise<JsonMessage> {
       }
     });
     socket.once("error", reject);
+  });
+}
+
+function waitForJsonMatching(
+  socket: WebSocket,
+  predicate: (message: JsonMessage) => boolean
+): Promise<JsonMessage> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      socket.off("message", onMessage);
+      socket.off("error", onError);
+      reject(new Error("Timed out waiting for matching WebSocket message"));
+    }, 2000);
+    const onError = (error: Error): void => {
+      clearTimeout(timeout);
+      socket.off("message", onMessage);
+      reject(error);
+    };
+    const onMessage = (data: RawData): void => {
+      try {
+        const parsed = JSON.parse(data.toString()) as JsonMessage;
+        if (predicate(parsed)) {
+          clearTimeout(timeout);
+          socket.off("error", onError);
+          resolve(parsed);
+        }
+      } catch (error) {
+        clearTimeout(timeout);
+        socket.off("error", onError);
+        reject(error);
+      }
+    };
+
+    socket.on("message", onMessage);
+    socket.once("error", onError);
   });
 }
 
@@ -70,6 +107,9 @@ describe("WebSocket gateway E2E", () => {
   beforeEach(async () => {
     redisClient = createClient({ url: redisUrl });
     await redisClient.connect();
+    await redisClient
+      .sendCommand(["XGROUP", "DESTROY", trackingEventsStreamName, wsBroadcasterGroupName])
+      .catch(() => undefined);
     server = await buildServer({
       logger: false,
       config: {
@@ -152,5 +192,37 @@ describe("WebSocket gateway E2E", () => {
     socket.close();
 
     await waitForCondition(async () => (await redisClient.sMembers(`ws:tracking:${trackingNumber}`)).length === 0);
+  });
+
+  it("pushes Redis Stream tracking events to subscribed WebSocket clients", async () => {
+    const port = serverPort(server);
+    const trackingNumber = `${prefix}_TRACK_FANOUT`;
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws/track?apiKey=${apiKey}`);
+    const payload: TrackingEventStreamPayload = {
+      eventId: `${prefix}_event_1`,
+      shipmentId: `${prefix}_shipment_1`,
+      trackingNumber,
+      dedupKey: `dhl:${trackingNumber}:TRANSIT:2026-05-05T10:30:00.000Z`,
+      carrier: "dhl",
+      carrierStatus: "TRANSIT",
+      normalizedStatus: "in_transit",
+      location: "Berlin, DE",
+      description: "Processed at facility",
+      carrierTimestamp: "2026-05-05T10:30:00.000Z",
+      receivedAt: "2026-05-05T10:31:00.000Z"
+    };
+
+    await waitForOpen(socket);
+    socket.send(JSON.stringify({ action: "subscribe", tracking_numbers: [trackingNumber] }));
+    await waitForJson(socket);
+
+    const messageId = await redisClient.xAdd(trackingEventsStreamName, "*", { payload: JSON.stringify(payload) });
+
+    await expect(
+      waitForJsonMatching(socket, (message) => message.eventId === payload.eventId)
+    ).resolves.toEqual(payload);
+
+    await redisClient.xDel(trackingEventsStreamName, messageId);
+    socket.close();
   });
 });
