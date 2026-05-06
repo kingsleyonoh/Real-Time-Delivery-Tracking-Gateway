@@ -47,7 +47,7 @@ function waitForJsonMatching(
       socket.off("message", onMessage);
       socket.off("error", onError);
       reject(new Error("Timed out waiting for matching WebSocket message"));
-    }, 2000);
+    }, 5000);
     const onError = (error: Error): void => {
       clearTimeout(timeout);
       socket.off("message", onMessage);
@@ -98,6 +98,15 @@ async function waitForCondition(assertion: () => Promise<boolean>): Promise<void
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error("Timed out waiting for condition");
+}
+
+async function waitForBroadcasterGroup(redisClient: RedisClientType): Promise<void> {
+  await waitForCondition(async () => {
+    const groups = await redisClient
+      .sendCommand(["XINFO", "GROUPS", trackingEventsStreamName])
+      .catch(() => []);
+    return JSON.stringify(groups).includes(wsBroadcasterGroupName);
+  });
 }
 
 describe("WebSocket gateway E2E", () => {
@@ -215,14 +224,18 @@ describe("WebSocket gateway E2E", () => {
     await waitForOpen(socket);
     socket.send(JSON.stringify({ action: "subscribe", tracking_numbers: [trackingNumber] }));
     await waitForJson(socket);
+    await waitForBroadcasterGroup(redisClient);
 
+    const publishStartedAt = performance.now();
     const messageId = await redisClient.xAdd(trackingEventsStreamName, "*", { payload: JSON.stringify(payload) });
 
-    await expect(
-      waitForJsonMatching(socket, (message) => message.eventId === payload.eventId)
-    ).resolves.toEqual(payload);
+    const deliveredPayload = await waitForJsonMatching(socket, (message) => message.eventId === payload.eventId);
+    const deliveryLatencyMs = performance.now() - publishStartedAt;
+
+    expect(deliveredPayload).toEqual(payload);
+    expect(deliveryLatencyMs).toBeLessThan(200);
 
     await redisClient.xDel(trackingEventsStreamName, messageId);
     socket.close();
-  });
+  }, 10_000);
 });

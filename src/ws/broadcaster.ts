@@ -123,7 +123,7 @@ export function createRedisStreamBroadcaster(
   const consumerName = options.consumerName ?? `ws-broadcaster-${process.pid}`;
   const autoClaimMinIdleMs = options.autoClaimMinIdleMs ?? wsBroadcasterDefaultAutoClaimMinIdleMs;
   const batchSize = options.batchSize ?? 25;
-  const readBlockMs = options.readBlockMs ?? 1000;
+  const readBlockMs = options.readBlockMs ?? 100;
   const log = options.logger ?? defaultLogger;
   const client = options.client ?? createClient({ url: options.redisUrl });
   const ownsClient = options.client === undefined;
