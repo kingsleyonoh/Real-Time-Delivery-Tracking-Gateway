@@ -10,6 +10,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json && tsc-alias -p tsconfig.json",
     "check:production-start": "npm run build && node scripts/check-production-start.mjs",
+    "demo:mock": "tsx scripts/demo-mock-carriers.ts",
     "db:migrate": "node dist/src/db/migrate.js",
     "start": "node dist/src/server.js",
     "lint": "tsc --noEmit",
