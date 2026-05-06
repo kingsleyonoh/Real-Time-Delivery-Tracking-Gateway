@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import websocketPlugin from "@fastify/websocket";
 import Fastify, {
   type FastifyInstance,
   type FastifyPluginAsync,
@@ -13,6 +14,7 @@ import { registerShipmentsRoutes } from "@/api/shipments.routes.js";
 import { registerStatsRoutes } from "@/api/stats.routes.js";
 import { loadConfig, type AppConfig } from "@/config.js";
 import { closeDatabaseClient, createDatabaseClient, type DatabaseClient } from "@/db/client.js";
+import { registerWebSocketRoutes } from "@/ws/handler.js";
 
 const requirePackageJson = createRequire(import.meta.url);
 const packageJson = requirePackageJson("../package.json") as { version: string };
@@ -26,7 +28,10 @@ export type BuildServerOptions = {
   rateLimit?: RateLimitOptions | false;
 };
 
-const publicRoutes: PublicRoute[] = [{ method: "GET", path: "/api/health" }];
+const publicRoutes: PublicRoute[] = [
+  { method: "GET", path: "/api/health" },
+  { method: "GET", path: "/ws/track" }
+];
 
 export async function buildServer(options: BuildServerOptions = {}): Promise<FastifyInstance> {
   const config = options.config ?? loadConfig();
@@ -35,6 +40,8 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   });
   const databaseClient = options.databaseClient ?? createDatabaseClient({ databaseUrl: config.database.url });
   const ownsDatabaseClient = options.databaseClient === undefined;
+
+  await server.register(websocketPlugin);
 
   registerErrorHandler(server);
 
@@ -60,6 +67,12 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
 
   await server.register(registerShipmentsRoutes, { databaseClient });
   await server.register(registerStatsRoutes, { databaseClient });
+  await server.register(registerWebSocketRoutes, {
+    apiKeys: config.server.apiKeys,
+    redisUrl: config.redis.url,
+    maxConnections: config.websocket.maxConnections,
+    heartbeatIntervalMs: config.websocket.heartbeatIntervalMs
+  });
 
   for (const plugin of options.plugins ?? []) {
     await server.register(plugin);
