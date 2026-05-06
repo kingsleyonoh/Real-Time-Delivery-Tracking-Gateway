@@ -14,6 +14,8 @@ import { registerShipmentsRoutes } from "@/api/shipments.routes.js";
 import { registerStatsRoutes } from "@/api/stats.routes.js";
 import { loadConfig, type AppConfig } from "@/config.js";
 import { closeDatabaseClient, createDatabaseClient, type DatabaseClient } from "@/db/client.js";
+import { createMaintenanceJobs } from "@/jobs/maintenance.js";
+import { logger as appLogger } from "@/lib/logger.js";
 import { registerWebSocketRoutes } from "@/ws/handler.js";
 
 const requirePackageJson = createRequire(import.meta.url);
@@ -89,8 +91,22 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
-  const server = await buildServer({ config });
+  const databaseClient = createDatabaseClient({ databaseUrl: config.database.url });
+  const server = await buildServer({ config, databaseClient });
+  const maintenanceJobs = createMaintenanceJobs({
+    db: databaseClient.db,
+    redisUrl: config.redis.url,
+    staleShipmentDays: config.cleanup.staleShipmentDays,
+    streamMaxLength: config.cleanup.streamMaxLength,
+    logger: appLogger
+  });
   const { port, host } = config.server;
 
+  server.addHook("onClose", async () => {
+    await maintenanceJobs.stop();
+    await closeDatabaseClient(databaseClient);
+  });
+
   await server.listen({ port, host });
+  maintenanceJobs.start();
 }
