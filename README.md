@@ -269,4 +269,6 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 Set the environment variables listed in **Setup > Environment** before starting.
 
-<!-- THEATRE_LINK -->
+---
+
+Full case study, architectural breakdown, and engineering deep-dive at [kingsleyonoh.com/projects/delivery-tracking-gateway](https://www.kingsleyonoh.com/projects/delivery-tracking-gateway)
