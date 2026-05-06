@@ -1,0 +1,23 @@
+# Real-Time Delivery Tracking Gateway
+
+Backend gateway for polling carrier tracking APIs, normalizing shipment events, persisting an event log, and streaming real-time updates over REST/WebSocket.
+
+## Stack
+
+- TypeScript 5.x, Node.js 22, Fastify 5, @fastify/websocket
+- PostgreSQL 16, Redis 7 Streams, Drizzle ORM
+- Vitest + Supertest, Docker Compose, Hetzner VPS + Traefik
+
+## Main Surfaces
+
+- REST shipment API under `/api/shipments`
+- Health endpoint under `/api/health`
+- WebSocket tracking update stream
+- Polling adapters for DHL, DPD, and GLS
+
+## Agent Context
+
+- Rules index: `.agent/rules/_index.md`
+- Workflow index: `.agent/workflows/_index.md`
+- Progress tracker: `docs/progress.md`
+- PRD: `docs/real-time-delivery-tracking-gateway_prd.md`

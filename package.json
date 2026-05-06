@@ -1,0 +1,46 @@
+{
+  "name": "real-time-delivery-tracking-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc -p tsconfig.json && tsc-alias -p tsconfig.json",
+    "check:production-start": "npm run build && node scripts/check-production-start.mjs",
+    "demo:mock": "tsx scripts/demo-mock-carriers.ts",
+    "db:migrate": "node dist/src/db/migrate.js",
+    "start": "node dist/src/server.js",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit --passWithNoTests",
+    "test:integration": "vitest run tests/integration",
+    "test:coverage": "vitest run tests/unit tests/integration --coverage"
+  },
+  "dependencies": {
+    "@fastify/websocket": "^11.2.0",
+    "drizzle-orm": "^0.45.2",
+    "fastify": "^5.0.0",
+    "fastify-plugin": "^5.1.0",
+    "pg": "^8.0.0",
+    "pino": "^10.3.1",
+    "redis": "^5.12.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.0.0",
+    "@types/supertest": "^6.0.0",
+    "@types/ws": "^8.18.1",
+    "@vitest/coverage-v8": "^3.0.0",
+    "drizzle-kit": "^0.31.10",
+    "supertest": "^7.0.0",
+    "tsc-alias": "^1.8.17",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^3.0.0",
+    "ws": "^8.20.0"
+  }
+}

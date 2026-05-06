@@ -1,0 +1,6 @@
+{
+  "name": "real-time-delivery-tracking-gateway",
+  "description": "AI discovery metadata for the Real-Time Delivery Tracking Gateway.",
+  "docs": ["llms.txt", "openapi.yaml", "docs/real-time-delivery-tracking-gateway_prd.md"],
+  "context": [".agent/rules/_index.md", ".agent/workflows/_index.md"]
+}

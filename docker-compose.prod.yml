@@ -5,7 +5,27 @@ services:
       dockerfile: Dockerfile
     container_name: delivery-tracking-gateway
     restart: unless-stopped
-    env_file: .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the production PostgreSQL service}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      API_KEYS: ${API_KEYS:?Set API_KEYS for production clients}
+      DHL_API_KEY: ${DHL_API_KEY:?Set DHL_API_KEY from DHL Developer Portal}
+      DHL_API_BASE_URL: ${DHL_API_BASE_URL:-https://api-eu.dhl.com/track/shipments}
+      DPD_API_BASE_URL: ${DPD_API_BASE_URL:-https://tracking.dpd.de/rest/plc/en_US}
+      GLS_API_BASE_URL: ${GLS_API_BASE_URL:-https://gls-group.com/app/service/open/rest/EU/en/rstt001}
+      POLL_INTERVAL_DHL_MS: ${POLL_INTERVAL_DHL_MS:-60000}
+      POLL_INTERVAL_DPD_MS: ${POLL_INTERVAL_DPD_MS:-60000}
+      POLL_INTERVAL_GLS_MS: ${POLL_INTERVAL_GLS_MS:-60000}
+      POLL_BATCH_SIZE: ${POLL_BATCH_SIZE:-10}
+      WS_MAX_CONNECTIONS: ${WS_MAX_CONNECTIONS:-1000}
+      WS_HEARTBEAT_INTERVAL_MS: ${WS_HEARTBEAT_INTERVAL_MS:-30000}
+      STALE_SHIPMENT_DAYS: ${STALE_SHIPMENT_DAYS:-30}
+      STREAM_MAX_LENGTH: ${STREAM_MAX_LENGTH:-10000}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DEMO_MODE: ${DEMO_MODE:-true}
     depends_on:
       postgres:
         condition: service_healthy
@@ -23,8 +43,10 @@ services:
       - "traefik.enable=true"
       - "traefik.http.routers.delivery-tracking.rule=Host(`tracking.kingsleyonoh.com`)"
       - "traefik.http.routers.delivery-tracking.entrypoints=websecure"
+      - "traefik.http.routers.delivery-tracking.tls=true"
       - "traefik.http.routers.delivery-tracking.tls.certresolver=letsencrypt"
       - "traefik.http.services.delivery-tracking.loadbalancer.server.port=3000"
+      - "traefik.docker.network=traefik-public"
 
   postgres:
     image: postgres:16-alpine
@@ -33,7 +55,7 @@ services:
     environment:
       POSTGRES_DB: tracking
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD for the production database}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:

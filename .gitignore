@@ -5,6 +5,7 @@ node_modules/
 .env
 .env.local
 .env.*.local
+.env.test
 
 # Build output
 dist/
@@ -39,3 +40,23 @@ drizzle/meta/
 docs/progress.md
 docs/*PRD*.md
 docs/*prd*.md
+
+# Public-mode additions (sync - paths added uncommented to preserve public-release state)
+.agent/guides/
+.agent/agents/
+.agent/.last-sync
+docs/build-journal.md
+docs/build-journal/
+docs/architect_journal.md
+docs/yolo-inbox.md
+.yolo/
+CLAUDE.md
+AGENTS.md
+.cursorrules
+.claude/
+.claude/settings.local.json
+.claude/projects/
+.claude/ide/
+.claude/shell-snapshots/
+.claude/todos/
+.claude/statsig/

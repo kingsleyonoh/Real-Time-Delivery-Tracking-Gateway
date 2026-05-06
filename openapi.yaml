@@ -1,0 +1,48 @@
+openapi: 3.1.0
+info:
+  title: Real-Time Delivery Tracking Gateway API
+  version: 0.1.0
+  description: REST API for registering shipments, reading tracking state, and checking gateway health.
+paths:
+  /api/health:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: Gateway health and dependency status
+  /api/shipments:
+    get:
+      summary: List shipments
+      responses:
+        '200':
+          description: Shipment list
+    post:
+      summary: Register a shipment for tracking
+      responses:
+        '201':
+          description: Shipment created
+  /api/shipments/{id}:
+    get:
+      summary: Get shipment details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Shipment detail
+    delete:
+      summary: Stop tracking a shipment
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Shipment removed
