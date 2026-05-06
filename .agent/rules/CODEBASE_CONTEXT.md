@@ -77,6 +77,7 @@ See `.agent/knowledge/modules/_index.md` for one file per module.
 |----------|---------|--------|
 | PORT | Server port (default 3000) | `.env` |
 | DATABASE_URL | PostgreSQL connection string | `.env` |
+| POSTGRES_PASSWORD | PostgreSQL password for production Docker Compose | VPS environment / `.env` |
 | REDIS_URL | Redis connection string | `.env` |
 | API_KEYS | Comma-separated valid API keys | `.env` |
 | DHL_API_KEY | DHL Tracking API key | DHL Developer Portal |

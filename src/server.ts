@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import websocketPlugin from "@fastify/websocket";
 import Fastify, {
@@ -19,7 +20,7 @@ import { logger as appLogger } from "@/lib/logger.js";
 import { registerWebSocketRoutes } from "@/ws/handler.js";
 
 const requirePackageJson = createRequire(import.meta.url);
-const packageJson = requirePackageJson("../package.json") as { version: string };
+const packageJson = requirePackageJson(resolve(process.cwd(), "package.json")) as { version: string };
 
 export type BuildServerOptions = {
   config?: AppConfig;
