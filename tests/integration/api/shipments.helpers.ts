@@ -39,7 +39,7 @@ export function testConfig() {
         pollIntervalMs: 60_000
       }
     },
-    polling: { batchSize: 10 },
+    polling: { enabled: false, batchSize: 10 },
     websocket: { maxConnections: 1000, heartbeatIntervalMs: 30_000 },
     cleanup: { staleShipmentDays: 30, streamMaxLength: 10_000 },
     logging: { level: "error" as const }

@@ -1,8 +1,14 @@
 import { ValidationError, type ErrorDetail } from "./lib/errors.js";
 
-const dhlApiBaseUrl = "https://api-eu.dhl.com/track/shipments";
-const dpdApiBaseUrl = "https://tracking.dpd.de/rest/plc/en_US";
-const glsApiBaseUrl = "https://gls-group.com/app/service/open/rest/EU/en/rstt001";
+export const defaultCarrierApiBaseUrls = {
+  dhl: "https://api-eu.dhl.com/track/shipments",
+  dpd: "https://tracking.dpd.de/rest/plc/en_US",
+  gls: "https://gls-group.com/app/service/open/rest/EU/en/rstt001"
+} as const;
+export const defaultCarrierPollIntervalMs = 60_000;
+const dhlApiBaseUrl = defaultCarrierApiBaseUrls.dhl;
+const dpdApiBaseUrl = defaultCarrierApiBaseUrls.dpd;
+const glsApiBaseUrl = defaultCarrierApiBaseUrls.gls;
 const logLevels = ["trace", "debug", "info", "warn", "error", "fatal"] as const;
 const nodeEnvironments = ["development", "test", "production"] as const;
 
@@ -29,6 +35,7 @@ export type AppConfig = {
     gls: { apiBaseUrl: string; pollIntervalMs: number };
   };
   polling: {
+    enabled: boolean;
     batchSize: number;
   };
   websocket: {
@@ -131,7 +138,7 @@ function parseApiKeys(env: NodeJS.ProcessEnv): string[] {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  requireEnv(env, ["API_KEYS", "DATABASE_URL", "DHL_API_KEY"]);
+  requireEnv(env, ["API_KEYS", "DATABASE_URL"]);
 
   return {
     server: {
@@ -149,20 +156,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     carriers: {
       dhl: {
-        apiKey: env.DHL_API_KEY ?? "",
+        apiKey: env.DHL_API_KEY?.trim() ?? "",
         apiBaseUrl: parseUrl(env, "DHL_API_BASE_URL", dhlApiBaseUrl, ["https:", "http:"]),
-        pollIntervalMs: parseInteger(env, "POLL_INTERVAL_DHL_MS", 60_000)
+        pollIntervalMs: parseInteger(env, "POLL_INTERVAL_DHL_MS", defaultCarrierPollIntervalMs)
       },
       dpd: {
         apiBaseUrl: parseUrl(env, "DPD_API_BASE_URL", dpdApiBaseUrl, ["https:", "http:"]),
-        pollIntervalMs: parseInteger(env, "POLL_INTERVAL_DPD_MS", 60_000)
+        pollIntervalMs: parseInteger(env, "POLL_INTERVAL_DPD_MS", defaultCarrierPollIntervalMs)
       },
       gls: {
         apiBaseUrl: parseUrl(env, "GLS_API_BASE_URL", glsApiBaseUrl, ["https:", "http:"]),
-        pollIntervalMs: parseInteger(env, "POLL_INTERVAL_GLS_MS", 60_000)
+        pollIntervalMs: parseInteger(env, "POLL_INTERVAL_GLS_MS", defaultCarrierPollIntervalMs)
       }
     },
     polling: {
+      enabled: parseBoolean(env, "POLLING_ENABLED", false),
       batchSize: parseInteger(env, "POLL_BATCH_SIZE", 10)
     },
     websocket: {

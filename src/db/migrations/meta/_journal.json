@@ -8,6 +8,13 @@
       "when": 1778011660162,
       "tag": "0000_initial_tracking_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798499200000,
+      "tag": "0001_carrier_poll_counters",
+      "breakpoints": true
     }
   ]
 }

@@ -1,11 +1,12 @@
 import { mapDhlStatus } from "@/adapters/status-maps/dhl.map.js";
-import type { CarrierAdapter, NormalizedEvent, RawCarrierEvent } from "@/adapters/types.js";
+import type { CarrierAdapter, CarrierTrackOptions, NormalizedEvent, RawCarrierEvent } from "@/adapters/types.js";
 import { generateDedupKey } from "@/lib/dedup.js";
 import { CarrierError, RateLimitError, ValidationError } from "@/lib/errors.js";
 
 type FetchInit = {
   method?: string;
   headers?: Record<string, string>;
+  signal?: AbortSignal;
 };
 
 type FetchLike = (input: string | URL, init?: FetchInit) => Promise<Response>;
@@ -42,10 +43,11 @@ export class DhlAdapter implements CarrierAdapter {
     this.now = options.now ?? (() => new Date());
   }
 
-  async track(trackingNumber: string): Promise<NormalizedEvent[]> {
+  async track(trackingNumber: string, options?: CarrierTrackOptions): Promise<NormalizedEvent[]> {
     const response = await this.fetchFn(this.buildUrl(trackingNumber), {
       method: "GET",
-      headers: { "DHL-API-Key": this.apiKey, accept: "application/json" }
+      headers: { "DHL-API-Key": this.apiKey, accept: "application/json" },
+      ...(options?.signal ? { signal: options.signal } : {})
     });
 
     if (response.status === 429) {

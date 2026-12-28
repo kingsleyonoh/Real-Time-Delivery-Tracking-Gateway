@@ -94,6 +94,11 @@ describe("Drizzle tracking schema metadata", () => {
       "backoff_base_ms",
       "enabled",
       "api_base_url",
+      "poll_attempts",
+      "poll_errors",
+      "last_polled_at",
+      "last_error_at",
+      "last_error_message",
       "created_at",
       "updated_at"
     ]);

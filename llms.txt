@@ -6,14 +6,15 @@ Backend gateway for polling carrier tracking APIs, normalizing shipment events, 
 
 - TypeScript 5.x, Node.js 22, Fastify 5, @fastify/websocket
 - PostgreSQL 16, Redis 7 Streams, Drizzle ORM
-- Vitest + Supertest, Docker Compose, Hetzner VPS + Traefik
+- Vitest + Supertest, Docker Compose (self-hosted)
 
 ## Main Surfaces
 
-- REST shipment API under `/api/shipments`
-- Health endpoint under `/api/health`
-- WebSocket tracking update stream
-- Polling adapters for DHL, DPD, and GLS
+- REST shipment API under `/api/shipments` and `/api/shipments/:id/events`
+- Operational stats endpoint under `/api/stats`
+- Health endpoint under `/api/health` (includes polling engine status)
+- WebSocket tracking update stream under `/ws/track`
+- Polling engine & adapters for DHL, DPD, and GLS (feature-flagged via `POLLING_ENABLED`, seeded safely disabled via `db:seed`)
 
 ## Agent Context
 

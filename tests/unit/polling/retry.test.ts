@@ -58,4 +58,45 @@ describe("withExponentialBackoff", () => {
     expect(operation).toHaveBeenCalledTimes(2);
     expect(sleep).toHaveBeenCalledWith(10);
   });
+
+  it("aborts default backoff sleep immediately when signal aborts without retrying again", async () => {
+    const controller = new AbortController();
+    const operation = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValue(new CarrierError("DHL failed", { carrier: "dhl", statusCode: 503 }));
+
+    const startedAt = Date.now();
+    const promise = withExponentialBackoff(operation, {
+      maxRetries: 3,
+      baseDelayMs: 60_000,
+      signal: controller.signal
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort(new Error("shutdown"));
+
+    await expect(promise).rejects.toThrow("shutdown");
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(operation).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts custom sleep that ignores signal without issuing further attempts", async () => {
+    const controller = new AbortController();
+    const operation = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValue(new RateLimitError("rate limited"));
+
+    const promise = withExponentialBackoff(operation, {
+      maxRetries: 2,
+      baseDelayMs: 10,
+      sleep: () => new Promise<void>(() => undefined),
+      signal: controller.signal
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort(new Error("stopping"));
+
+    await expect(promise).rejects.toThrow("stopping");
+    expect(operation).toHaveBeenCalledTimes(1);
+  });
 });

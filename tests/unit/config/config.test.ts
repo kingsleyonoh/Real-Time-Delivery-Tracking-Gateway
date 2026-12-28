@@ -40,9 +40,19 @@ describe("environment config loader", () => {
     expect(config.redis.url).toBe("redis://localhost:6379");
     expect(config.carriers.dhl.apiKey).toBe("dhl-dev-key");
     expect(config.carriers.dpd.apiBaseUrl).toBe("https://tracking.dpd.de/rest/plc/en_US");
-    expect(config.polling.batchSize).toBe(25);
+    expect(config.polling).toEqual({ enabled: false, batchSize: 25 });
     expect(config.websocket.maxConnections).toBe(1500);
     expect(config.logging.level).toBe("debug");
+  });
+
+  it("allows omitting DHL_API_KEY when polling is disabled by default", () => {
+    const config = loadConfig({
+      API_KEYS: requiredEnv.API_KEYS,
+      DATABASE_URL: requiredEnv.DATABASE_URL
+    });
+
+    expect(config.polling.enabled).toBe(false);
+    expect(config.carriers.dhl.apiKey).toBe("");
   });
 
   it("fails fast with a validation error listing missing required env vars", () => {
@@ -55,8 +65,7 @@ describe("environment config loader", () => {
       expect(error).toBeInstanceOf(ValidationError);
       expect((error as ValidationError).details).toEqual([
         { field: "API_KEYS", issue: "Required" },
-        { field: "DATABASE_URL", issue: "Required" },
-        { field: "DHL_API_KEY", issue: "Required" }
+        { field: "DATABASE_URL", issue: "Required" }
       ]);
     }
   });
@@ -67,6 +76,9 @@ describe("environment config loader", () => {
     );
     expect(() => loadConfig({ ...requiredEnv, DEMO_MODE: "maybe" })).toThrow(
       "DEMO_MODE must be one of: true, false"
+    );
+    expect(() => loadConfig({ ...requiredEnv, POLLING_ENABLED: "yes" })).toThrow(
+      "POLLING_ENABLED must be one of: true, false"
     );
     expect(() => loadConfig({ ...requiredEnv, LOG_LEVEL: "verbose" })).toThrow(
       "LOG_LEVEL must be one of: trace, debug, info, warn, error, fatal"

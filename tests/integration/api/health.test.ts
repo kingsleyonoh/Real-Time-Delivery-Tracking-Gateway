@@ -54,7 +54,7 @@ describe("health API", () => {
             pollIntervalMs: 60_000
           }
         },
-        polling: { batchSize: 10 },
+        polling: { enabled: false, batchSize: 10 },
         websocket: { maxConnections: 1000, heartbeatIntervalMs: 30_000 },
         cleanup: { staleShipmentDays: 30, streamMaxLength: 10_000 },
         logging: { level: "error" }
@@ -70,9 +70,41 @@ describe("health API", () => {
       checks: {
         postgresql: { status: "ok" },
         redis: { status: "ok" }
+      },
+      polling: {
+        enabled: false,
+        running: false,
+        carriers: [],
+        lastCycleAt: null
       }
     });
     expect(response.json().uptime).toEqual(expect.any(Number));
+  });
+
+  it("returns degraded when polling is enabled but not running", async () => {
+    server = Fastify({ logger: false });
+    registerErrorHandler(server);
+    await server.register(registerHealthRoutes, {
+      version: "0.1.0",
+      checks: {
+        postgresql: async () => ({ status: "ok" }),
+        redis: async () => ({ status: "ok" })
+      },
+      getPollingStatus: () => ({
+        enabled: true,
+        running: false,
+        carriers: [],
+        lastCycleAt: null
+      })
+    });
+
+    const response = await server.inject({ method: "GET", url: "/api/health" });
+
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toMatchObject({
+      status: "degraded",
+      polling: { enabled: true, running: false }
+    });
   });
 
   it("returns degraded when a dependency health check fails", async () => {
