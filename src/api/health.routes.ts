@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import { createClient } from "redis";
 import type { DatabaseClient } from "@/db/client.js";
+import type { PollingEngineStatus } from "@/polling/engine.js";
 
 export type HealthCheckStatus = "ok" | "down";
 
@@ -16,6 +17,7 @@ export type HealthRouteOptions = {
     postgresql: () => Promise<HealthCheckResult>;
     redis: () => Promise<HealthCheckResult>;
   };
+  getPollingStatus?: () => PollingEngineStatus;
 };
 
 export type HealthResponse = {
@@ -26,6 +28,7 @@ export type HealthResponse = {
     postgresql: HealthCheckResult;
     redis: HealthCheckResult;
   };
+  polling?: PollingEngineStatus;
 };
 
 export function createPostgresHealthCheck(client: DatabaseClient): () => Promise<HealthCheckResult> {
@@ -65,12 +68,15 @@ export const registerHealthRoutes: FastifyPluginAsync<HealthRouteOptions> = asyn
       options.checks.postgresql(),
       options.checks.redis()
     ]);
-    const status = postgresql.status === "ok" && redis.status === "ok" ? "ok" : "degraded";
+    const polling = options.getPollingStatus?.();
+    const pollingHealthy = !polling || !polling.enabled || polling.running;
+    const status = postgresql.status === "ok" && redis.status === "ok" && pollingHealthy ? "ok" : "degraded";
     const response: HealthResponse = {
       status,
       uptime: process.uptime(),
       version: options.version,
-      checks: { postgresql, redis }
+      checks: { postgresql, redis },
+      ...(polling ? { polling } : {})
     };
 
     reply.status(status === "ok" ? 200 : 503).send(response);

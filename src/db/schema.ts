@@ -86,6 +86,11 @@ export const carrierConfigs = pgTable(
     backoffBaseMs: integer("backoff_base_ms").notNull().default(1_000),
     enabled: boolean("enabled").default(true),
     apiBaseUrl: text("api_base_url").notNull(),
+    pollAttempts: integer("poll_attempts").notNull().default(0),
+    pollErrors: integer("poll_errors").notNull().default(0),
+    lastPolledAt: timestamp("last_polled_at"),
+    lastErrorAt: timestamp("last_error_at"),
+    lastErrorMessage: text("last_error_message"),
     createdAt: timestamp("created_at").defaultNow(),
     updatedAt: timestamp("updated_at").defaultNow()
   },

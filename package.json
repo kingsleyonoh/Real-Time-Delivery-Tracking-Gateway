@@ -12,6 +12,7 @@
     "check:production-start": "npm run build && node scripts/check-production-start.mjs",
     "demo:mock": "tsx scripts/demo-mock-carriers.ts",
     "db:migrate": "node dist/src/db/migrate.js",
+    "db:seed": "node dist/src/db/seed.js",
     "start": "node dist/src/server.js",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",

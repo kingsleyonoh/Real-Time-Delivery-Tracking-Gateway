@@ -97,25 +97,23 @@ describe("stats API", () => {
         dhl: {
           active_shipments: expect.any(Number),
           events_today: expect.any(Number),
-          error_rate: null,
-          errors: null
+          poll_attempts: expect.any(Number),
+          errors: expect.any(Number)
         },
         dpd: {
           active_shipments: expect.any(Number),
           events_today: expect.any(Number),
-          error_rate: null,
-          errors: null
+          poll_attempts: expect.any(Number),
+          errors: expect.any(Number)
         },
         gls: {
           active_shipments: expect.any(Number),
           events_today: expect.any(Number),
-          error_rate: null,
-          errors: null
+          poll_attempts: expect.any(Number),
+          errors: expect.any(Number)
         }
       },
-      metrics_limitations: [
-        "Carrier poll failure counters are not persisted yet; carrier error rates are reported as null."
-      ]
+      metrics_limitations: []
     });
     expect(response.json().carrier_stats.dhl.active_shipments).toBeGreaterThanOrEqual(1);
     expect(response.json().carrier_stats.gls.active_shipments).toBeGreaterThanOrEqual(1);

@@ -7,7 +7,12 @@ import Fastify, {
   type FastifyPluginAsync,
   type FastifyServerOptions
 } from "fastify";
-import { registerHealthRoutes, createPostgresHealthCheck, createRedisHealthCheck, type HealthRouteOptions } from "@/api/health.routes.js";
+import {
+  registerHealthRoutes,
+  createPostgresHealthCheck,
+  createRedisHealthCheck,
+  type HealthRouteOptions
+} from "@/api/health.routes.js";
 import { createApiKeyAuthMiddleware, type PublicRoute } from "@/api/middleware/auth.js";
 import { registerErrorHandler } from "@/api/middleware/error-handler.js";
 import { createRateLimitMiddleware, type RateLimitOptions } from "@/api/middleware/rate-limit.js";
@@ -15,8 +20,20 @@ import { registerShipmentsRoutes } from "@/api/shipments.routes.js";
 import { registerStatsRoutes } from "@/api/stats.routes.js";
 import { loadConfig, type AppConfig } from "@/config.js";
 import { closeDatabaseClient, createDatabaseClient, type DatabaseClient } from "@/db/client.js";
+import { seedCarrierConfigs } from "@/db/seed.js";
+import { createEventProcessor } from "@/events/processor.js";
+import { createRedisStreamPublisher, type TrackingEventPublisher } from "@/events/stream.js";
 import { createMaintenanceJobs } from "@/jobs/maintenance.js";
 import { logger as appLogger } from "@/lib/logger.js";
+import {
+  createDefaultCarrierAdapterFactory,
+  createPollingEngine,
+  loadEnabledCarrierPollingConfigs,
+  queryActiveShipmentsForCarrier,
+  recordCarrierPollStats,
+  type PollingEngine,
+  type PollingEngineStatus
+} from "@/polling/engine.js";
 import { registerWebSocketRoutes } from "@/ws/handler.js";
 
 const requirePackageJson = createRequire(import.meta.url);
@@ -28,6 +45,9 @@ export type BuildServerOptions = {
   healthChecks?: HealthRouteOptions["checks"];
   logger?: FastifyServerOptions["logger"];
   plugins?: FastifyPluginAsync[];
+  pollingEngine?: PollingEngine;
+  pollingEnabled?: boolean;
+  publisher?: TrackingEventPublisher;
   rateLimit?: RateLimitOptions | false;
 };
 
@@ -36,6 +56,13 @@ const publicRoutes: PublicRoute[] = [
   { method: "GET", path: "/ws/track" }
 ];
 
+const disabledPollingStatus: PollingEngineStatus = {
+  enabled: false,
+  running: false,
+  carriers: [],
+  lastCycleAt: null
+};
+
 export async function buildServer(options: BuildServerOptions = {}): Promise<FastifyInstance> {
   const config = options.config ?? loadConfig();
   const server = Fastify({
@@ -43,6 +70,29 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   });
   const databaseClient = options.databaseClient ?? createDatabaseClient({ databaseUrl: config.database.url });
   const ownsDatabaseClient = options.databaseClient === undefined;
+  const pollingEnabled = options.pollingEnabled ?? config.polling.enabled;
+  const ownsPollingEngine = options.pollingEngine === undefined && pollingEnabled;
+  const ownsPublisher = ownsPollingEngine && options.publisher === undefined;
+
+  const publisher = ownsPollingEngine
+    ? (options.publisher ?? createRedisStreamPublisher({ redisUrl: config.redis.url }))
+    : options.publisher;
+
+  const pollingEngine = options.pollingEngine ?? (ownsPollingEngine && publisher
+    ? createPollingEngine({
+        loadEnabledCarrierConfigs: () => loadEnabledCarrierPollingConfigs(databaseClient.db),
+        queryActiveShipments: (carrier) => queryActiveShipmentsForCarrier(databaseClient.db, carrier),
+        processor: createEventProcessor({
+          db: databaseClient.db,
+          publisher,
+          logger: appLogger
+        }),
+        adapterFactory: createDefaultCarrierAdapterFactory(config),
+        onCycleComplete: (summary) => recordCarrierPollStats(databaseClient.db, summary),
+        batchSize: config.polling.batchSize,
+        logger: appLogger
+      })
+    : undefined);
 
   await server.register(websocketPlugin);
 
@@ -65,7 +115,8 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
     checks: options.healthChecks ?? {
       postgresql: createPostgresHealthCheck(databaseClient),
       redis: createRedisHealthCheck(config.redis.url)
-    }
+    },
+    getPollingStatus: () => (pollingEngine ? pollingEngine.getStatus() : disabledPollingStatus)
   });
 
   await server.register(registerShipmentsRoutes, { databaseClient });
@@ -81,7 +132,19 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
     await server.register(plugin);
   }
 
+  if (pollingEngine && ownsPollingEngine) {
+    server.addHook("onReady", async () => {
+      await pollingEngine.start();
+    });
+  }
+
   server.addHook("onClose", async () => {
+    if (ownsPollingEngine && pollingEngine) {
+      await pollingEngine.close();
+    }
+    if (ownsPublisher && publisher) {
+      await publisher.close();
+    }
     if (ownsDatabaseClient) {
       await closeDatabaseClient(databaseClient);
     }
@@ -90,24 +153,62 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   return server;
 }
 
+function registerSignalHandlers(server: FastifyInstance): void {
+  let shuttingDown = false;
+
+  const handleSignal = (signal: NodeJS.Signals): void => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    appLogger.info({ signal }, "Received shutdown signal; closing server");
+    void server.close().then(
+      () => {
+        appLogger.info({ signal }, "Server closed cleanly");
+        process.exit(0);
+      },
+      (error: unknown) => {
+        appLogger.error({ signal, error }, "Error during graceful shutdown");
+        process.exit(1);
+      }
+    );
+  };
+
+  process.once("SIGINT", handleSignal);
+  process.once("SIGTERM", handleSignal);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
   const databaseClient = createDatabaseClient({ databaseUrl: config.database.url });
-  const server = await buildServer({ config, databaseClient });
-  const maintenanceJobs = createMaintenanceJobs({
-    db: databaseClient.db,
-    redisUrl: config.redis.url,
-    staleShipmentDays: config.cleanup.staleShipmentDays,
-    streamMaxLength: config.cleanup.streamMaxLength,
-    logger: appLogger
-  });
-  const { port, host } = config.server;
 
-  server.addHook("onClose", async () => {
-    await maintenanceJobs.stop();
+  try {
+    await seedCarrierConfigs(databaseClient.db, {
+      carriers: config.carriers,
+      enableCarriers: false,
+      logger: appLogger
+    });
+    const server = await buildServer({ config, databaseClient });
+    const maintenanceJobs = createMaintenanceJobs({
+      db: databaseClient.db,
+      redisUrl: config.redis.url,
+      staleShipmentDays: config.cleanup.staleShipmentDays,
+      streamMaxLength: config.cleanup.streamMaxLength,
+      logger: appLogger
+    });
+    const { port, host } = config.server;
+
+    server.addHook("onClose", async () => {
+      await maintenanceJobs.stop();
+      await closeDatabaseClient(databaseClient);
+    });
+
+    registerSignalHandlers(server);
+    await server.listen({ port, host });
+    maintenanceJobs.start();
+  } catch (error) {
+    appLogger.error({ error }, "Failed to start server");
     await closeDatabaseClient(databaseClient);
-  });
-
-  await server.listen({ port, host });
-  maintenanceJobs.start();
+    process.exit(1);
+  }
 }

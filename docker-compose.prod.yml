@@ -12,7 +12,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the production PostgreSQL service}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       API_KEYS: ${API_KEYS:?Set API_KEYS for production clients}
-      DHL_API_KEY: ${DHL_API_KEY:?Set DHL_API_KEY from DHL Developer Portal}
+      POLLING_ENABLED: ${POLLING_ENABLED:-false}
+      CARRIER_SEED_ENABLED: ${CARRIER_SEED_ENABLED:-false}
+      DHL_API_KEY: ${DHL_API_KEY:-}
       DHL_API_BASE_URL: ${DHL_API_BASE_URL:-https://api-eu.dhl.com/track/shipments}
       DPD_API_BASE_URL: ${DPD_API_BASE_URL:-https://tracking.dpd.de/rest/plc/en_US}
       GLS_API_BASE_URL: ${GLS_API_BASE_URL:-https://gls-group.com/app/service/open/rest/EU/en/rstt001}

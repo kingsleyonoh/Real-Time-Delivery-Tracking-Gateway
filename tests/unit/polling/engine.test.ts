@@ -3,7 +3,9 @@ import type { CarrierAdapter, NormalizedEvent } from "@/adapters/types.js";
 import type { ProcessTrackingEventInput, ProcessTrackingEventResult } from "@/events/processor.js";
 import { CarrierError } from "@/lib/errors.js";
 import {
+  createDefaultCarrierAdapterFactory,
   createPollingEngine,
+  sanitizePollingErrorMessage,
   type CarrierPollingConfig,
   type PollingEngineLogger
 } from "@/polling/engine.js";
@@ -206,5 +208,75 @@ describe("PollingEngine", () => {
     );
 
     engine.stop();
+  });
+
+  it("reports safe runtime status, drains in-flight cycles on close, and guards missing DHL API key", async () => {
+    let releaseCycle!: () => void;
+    const cycleStarted = new Promise<void>((resolve) => {
+      releaseCycle = resolve;
+    });
+    let finishCycle!: () => void;
+    const cycleGate = new Promise<void>((resolve) => {
+      finishCycle = resolve;
+    });
+    const engine = createPollingEngine({
+      loadEnabledCarrierConfigs: async () => [pollingConfig({ carrier: "dpd", pollIntervalMs: 60_000 })],
+      queryActiveShipments: async () => {
+        releaseCycle();
+        await cycleGate;
+        return [];
+      },
+      adapters: { dpd: { carrier: "dpd", track: async () => [] } },
+      processor: { process: vi.fn() },
+      logger: logger()
+    });
+
+    await engine.start();
+    expect(engine.getStatus()).toEqual({
+      enabled: true,
+      running: true,
+      carriers: [
+        {
+          carrier: "dpd",
+          pollIntervalMs: 60_000,
+          running: true,
+          lastCycleAt: null,
+          lastCycleStatus: null,
+          lastErrorMessage: null
+        }
+      ],
+      lastCycleAt: null
+    });
+
+    const cyclePromise = engine.runCarrierCycle("dpd");
+    await cycleStarted;
+    let closed = false;
+    const closePromise = engine.close().then(() => {
+      closed = true;
+    });
+    expect(closed).toBe(false);
+    finishCycle();
+    await Promise.all([cyclePromise, closePromise]);
+    expect(closed).toBe(true);
+    expect(engine.getStatus().running).toBe(false);
+
+    const factory = createDefaultCarrierAdapterFactory({
+      server: { port: 0, host: "127.0.0.1", nodeEnv: "test", apiKeys: ["k"], demoMode: false },
+      database: { url: "postgresql://localhost/tracking" },
+      redis: { url: "redis://localhost:6379" },
+      carriers: {
+        dhl: { apiKey: "   ", apiBaseUrl: "https://api-eu.dhl.com/track/shipments", pollIntervalMs: 60_000 },
+        dpd: { apiBaseUrl: "https://tracking.dpd.de/rest/plc/en_US", pollIntervalMs: 60_000 },
+        gls: { apiBaseUrl: "https://gls-group.com/app/service/open/rest/EU/en/rstt001", pollIntervalMs: 60_000 }
+      },
+      polling: { enabled: true, batchSize: 10 },
+      websocket: { maxConnections: 10, heartbeatIntervalMs: 30_000 },
+      cleanup: { staleShipmentDays: 30, streamMaxLength: 10_000 },
+      logging: { level: "error" }
+    });
+    expect(factory(pollingConfig({ carrier: "dhl" }))).toBeUndefined();
+    expect(sanitizePollingErrorMessage("Failed https://secret.test/x api_key=abc123")).toBe(
+      "Failed [url] api_key=[Redacted]"
+    );
   });
 });

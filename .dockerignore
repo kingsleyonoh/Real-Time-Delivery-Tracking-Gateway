@@ -5,11 +5,16 @@ npm-debug.log*
 .env
 .env.*
 .agent/
+.yolo/
 docs/
 tests/
+scripts/
 coverage/
 *.md
 !README.md
+AGENTS.md
+CLAUDE.md
+.cursorrules
 .vscode/
 .idea/
 *.tsbuildinfo
