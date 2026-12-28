@@ -279,4 +279,129 @@ describe("PollingEngine", () => {
       "Failed [url] api_key=[Redacted]"
     );
   });
+
+  it("never arms interval timers if close() is called during in-flight start()", async () => {
+    let resolveConfigs!: (configs: CarrierPollingConfig[]) => void;
+    const configsPromise = new Promise<CarrierPollingConfig[]>((resolve) => {
+      resolveConfigs = resolve;
+    });
+    const setIntervalSpy = vi.fn(() => "handle-1");
+    const clearIntervalSpy = vi.fn();
+    const engine = createPollingEngine({
+      loadEnabledCarrierConfigs: () => configsPromise,
+      queryActiveShipments: async () => [],
+      adapters: { dhl: { carrier: "dhl", track: vi.fn() } },
+      processor: { process: vi.fn() },
+      logger: logger(),
+      intervalRunner: {
+        setInterval: setIntervalSpy,
+        clearInterval: clearIntervalSpy
+      }
+    });
+
+    const startPromise = engine.start();
+    const closePromise = engine.close();
+    await closePromise;
+
+    resolveConfigs([pollingConfig({ carrier: "dhl", pollIntervalMs: 1_000 })]);
+    await startPromise;
+
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    expect(engine.getStatus().running).toBe(false);
+    expect(engine.getStatus().carriers).toEqual([]);
+  });
+
+  it("aborts mid-retry backoff sleep on close() without issuing further carrier attempts", async () => {
+    let firstAttemptDone!: () => void;
+    const firstAttemptPromise = new Promise<void>((resolve) => {
+      firstAttemptDone = resolve;
+    });
+    let observedSignal: AbortSignal | undefined;
+    const track = vi.fn(async (_trackingNumber: string, options?: { signal?: AbortSignal }) => {
+      observedSignal = options?.signal;
+      firstAttemptDone();
+      throw new CarrierError("temporary outage", { carrier: "dhl", statusCode: 503 });
+    });
+    const engine = createPollingEngine({
+      loadEnabledCarrierConfigs: async () => [
+        pollingConfig({ carrier: "dhl", maxRetries: 3, backoffBaseMs: 60_000 })
+      ],
+      queryActiveShipments: async () => [
+        { id: "shipment-1", trackingNumber: "DHL-1" },
+        { id: "shipment-2", trackingNumber: "DHL-2" }
+      ],
+      adapters: { dhl: { carrier: "dhl", track } },
+      processor: { process: vi.fn() },
+      logger: logger(),
+      batchSize: 1
+    });
+
+    await engine.start();
+    const cyclePromise = engine.runCarrierCycle("dhl");
+    await firstAttemptPromise;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const startedAt = Date.now();
+    await engine.close();
+    await cyclePromise;
+
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(observedSignal?.aborted).toBe(true);
+    expect(track).toHaveBeenCalledTimes(1);
+    expect(engine.getStatus().running).toBe(false);
+  });
+
+  it("bounds close() with closeTimeoutMs when a poll cycle hangs", async () => {
+    let cycleStarted!: () => void;
+    const cycleStartedPromise = new Promise<void>((resolve) => {
+      cycleStarted = resolve;
+    });
+    const log = logger();
+    const engine = createPollingEngine({
+      loadEnabledCarrierConfigs: async () => [pollingConfig({ carrier: "dpd" })],
+      queryActiveShipments: async () => {
+        cycleStarted();
+        return await new Promise(() => undefined);
+      },
+      adapters: { dpd: { carrier: "dpd", track: vi.fn() } },
+      processor: { process: vi.fn() },
+      logger: log,
+      closeTimeoutMs: 50
+    });
+
+    await engine.start();
+    void engine.runCarrierCycle("dpd");
+    await cycleStartedPromise;
+
+    const startedAt = Date.now();
+    await engine.close();
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(1_000);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ activeCycles: 1, closeTimeoutMs: 50 }),
+      "Polling engine close timed out before all active cycles drained"
+    );
+    expect(engine.getStatus().running).toBe(false);
+  });
+
+  it("redacts database/redis URIs, Bearer tokens, and quoted or unquoted secrets", () => {
+    const pgUrl = ["postgresql", "://", "user", ":", "pass", "@host/db"].join("");
+    const redisUrl = ["redis", "://", ":", "pass", "@host:6379"].join("");
+    const bearerHeader = ["Authorization: ", "Bearer ", "eyJhbGciOiJIUzI1NiJ9", ".abc.def"].join("");
+    const jsonSecrets = '{"apiKey":"' + ["sk", "123"].join("_") + '","token": "' + ["tok", "456"].join("_") + '"}';
+
+    expect(sanitizePollingErrorMessage(`Failed connecting to ${pgUrl}`)).toBe(
+      "Failed connecting to [url]"
+    );
+    expect(sanitizePollingErrorMessage(`Redis error ${redisUrl}`)).toBe(
+      "Redis error [url]"
+    );
+    expect(sanitizePollingErrorMessage(`Header ${bearerHeader}`)).toBe(
+      "Header Authorization: Bearer [Redacted]"
+    );
+    expect(sanitizePollingErrorMessage(jsonSecrets)).toBe(
+      '{"apiKey":"[Redacted]","token": "[Redacted]"}'
+    );
+  });
 });

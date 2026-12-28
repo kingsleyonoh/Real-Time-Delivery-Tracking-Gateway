@@ -1,6 +1,6 @@
 import { CarrierError, RateLimitError } from "@/lib/errors.js";
 
-export type SleepFn = (delayMs: number) => Promise<void>;
+export type SleepFn = (delayMs: number, signal?: AbortSignal) => Promise<void>;
 export type RetryablePredicate = (error: unknown, attempt: number) => boolean;
 
 export type ExponentialBackoffOptions = {
@@ -8,11 +8,33 @@ export type ExponentialBackoffOptions = {
   baseDelayMs: number;
   sleep?: SleepFn;
   retryable?: RetryablePredicate;
+  signal?: AbortSignal;
 };
 
-const defaultSleep: SleepFn = async (delayMs) => {
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, delayMs);
+export class BackoffAbortedError extends Error {
+  constructor(cause?: unknown) {
+    super("Backoff retry aborted", cause !== undefined ? { cause } : undefined);
+    this.name = "BackoffAbortedError";
+  }
+}
+
+const defaultSleep: SleepFn = async (delayMs, signal) => {
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(createAbortError(signal?.reason));
+    };
+
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 };
 
@@ -24,20 +46,58 @@ export async function withExponentialBackoff<T>(
 
   const sleep = options.sleep ?? defaultSleep;
   const retryable = options.retryable ?? isDefaultRetryableCarrierError;
+  const signal = options.signal;
   let attempt = 0;
 
   while (true) {
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason);
+    }
+
     try {
       return await operation();
     } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+
       if (attempt >= options.maxRetries || !retryable(error, attempt)) {
         throw error;
       }
 
-      await sleep(calculateDelayMs(options.baseDelayMs, attempt));
+      const delayMs = calculateDelayMs(options.baseDelayMs, attempt);
+      if (signal) {
+        await sleepWithAbort(sleep, delayMs, signal);
+      } else {
+        await sleep(delayMs);
+      }
       attempt += 1;
     }
   }
+}
+
+async function sleepWithAbort(sleep: SleepFn, delayMs: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    throw createAbortError(signal.reason);
+  }
+
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(createAbortError(signal.reason));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  try {
+    await Promise.race([sleep(delayMs, signal), abortPromise]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+function createAbortError(reason?: unknown): Error {
+  return reason instanceof Error ? reason : new BackoffAbortedError(reason);
 }
 
 function isDefaultRetryableCarrierError(error: unknown): boolean {

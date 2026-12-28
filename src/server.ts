@@ -23,7 +23,7 @@ import { closeDatabaseClient, createDatabaseClient, type DatabaseClient } from "
 import { seedCarrierConfigs } from "@/db/seed.js";
 import { createEventProcessor } from "@/events/processor.js";
 import { createRedisStreamPublisher, type TrackingEventPublisher } from "@/events/stream.js";
-import { createMaintenanceJobs } from "@/jobs/maintenance.js";
+import { createMaintenanceJobs, type MaintenanceJobs } from "@/jobs/maintenance.js";
 import { logger as appLogger } from "@/lib/logger.js";
 import {
   createDefaultCarrierAdapterFactory,
@@ -42,6 +42,7 @@ const packageJson = requirePackageJson(resolve(process.cwd(), "package.json")) a
 export type BuildServerOptions = {
   config?: AppConfig;
   databaseClient?: DatabaseClient;
+  closeDatabase?: boolean;
   healthChecks?: HealthRouteOptions["checks"];
   logger?: FastifyServerOptions["logger"];
   plugins?: FastifyPluginAsync[];
@@ -69,7 +70,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
     logger: options.logger ?? true
   });
   const databaseClient = options.databaseClient ?? createDatabaseClient({ databaseUrl: config.database.url });
-  const ownsDatabaseClient = options.databaseClient === undefined;
+  const ownsDatabaseClient = options.closeDatabase ?? options.databaseClient === undefined;
   const pollingEnabled = options.pollingEnabled ?? config.polling.enabled;
   const ownsPollingEngine = options.pollingEngine === undefined && pollingEnabled;
   const ownsPublisher = ownsPollingEngine && options.publisher === undefined;
@@ -139,21 +140,86 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   }
 
   server.addHook("onClose", async () => {
+    const errors: unknown[] = [];
+
     if (ownsPollingEngine && pollingEngine) {
-      await pollingEngine.close();
+      try {
+        await pollingEngine.close();
+      } catch (error) {
+        errors.push(error);
+      }
     }
+
     if (ownsPublisher && publisher) {
-      await publisher.close();
+      try {
+        await publisher.close();
+      } catch (error) {
+        errors.push(error);
+      }
     }
+
     if (ownsDatabaseClient) {
-      await closeDatabaseClient(databaseClient);
+      try {
+        await closeDatabaseClient(databaseClient);
+      } catch (error) {
+        errors.push(error);
+      }
     }
+
+    throwShutdownErrors(errors, "Multiple errors occurred while closing server resources");
   });
 
   return server;
 }
 
-function registerSignalHandlers(server: FastifyInstance): void {
+export type ShutdownResources = {
+  maintenanceJobs?: Pick<MaintenanceJobs, "stop">;
+  databaseClient?: DatabaseClient;
+};
+
+function throwShutdownErrors(errors: unknown[], message: string): void {
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, message);
+  }
+}
+
+export async function closeServerWithResources(
+  server: FastifyInstance | undefined,
+  resources: ShutdownResources
+): Promise<void> {
+  const errors: unknown[] = [];
+
+  if (resources.maintenanceJobs) {
+    try {
+      await resources.maintenanceJobs.stop();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+
+  if (server) {
+    try {
+      await server.close();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+
+  if (resources.databaseClient) {
+    try {
+      await closeDatabaseClient(resources.databaseClient);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+
+  throwShutdownErrors(errors, "Multiple errors occurred during graceful shutdown");
+}
+
+function registerSignalHandlers(server: FastifyInstance, resources: ShutdownResources): void {
   let shuttingDown = false;
 
   const handleSignal = (signal: NodeJS.Signals): void => {
@@ -162,7 +228,7 @@ function registerSignalHandlers(server: FastifyInstance): void {
     }
     shuttingDown = true;
     appLogger.info({ signal }, "Received shutdown signal; closing server");
-    void server.close().then(
+    void closeServerWithResources(server, resources).then(
       () => {
         appLogger.info({ signal }, "Server closed cleanly");
         process.exit(0);
@@ -181,6 +247,8 @@ function registerSignalHandlers(server: FastifyInstance): void {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
   const databaseClient = createDatabaseClient({ databaseUrl: config.database.url });
+  let server: FastifyInstance | undefined;
+  let maintenanceJobs: MaintenanceJobs | undefined;
 
   try {
     await seedCarrierConfigs(databaseClient.db, {
@@ -188,8 +256,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       enableCarriers: false,
       logger: appLogger
     });
-    const server = await buildServer({ config, databaseClient });
-    const maintenanceJobs = createMaintenanceJobs({
+    server = await buildServer({ config, databaseClient });
+    maintenanceJobs = createMaintenanceJobs({
       db: databaseClient.db,
       redisUrl: config.redis.url,
       staleShipmentDays: config.cleanup.staleShipmentDays,
@@ -198,17 +266,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     });
     const { port, host } = config.server;
 
-    server.addHook("onClose", async () => {
-      await maintenanceJobs.stop();
-      await closeDatabaseClient(databaseClient);
-    });
-
-    registerSignalHandlers(server);
+    registerSignalHandlers(server, { maintenanceJobs, databaseClient });
     await server.listen({ port, host });
     maintenanceJobs.start();
   } catch (error) {
     appLogger.error({ error }, "Failed to start server");
-    await closeDatabaseClient(databaseClient);
+    await closeServerWithResources(server, { maintenanceJobs, databaseClient }).catch((cleanupError: unknown) => {
+      appLogger.error({ error: cleanupError }, "Error while cleaning up after failed startup");
+    });
     process.exit(1);
   }
 }

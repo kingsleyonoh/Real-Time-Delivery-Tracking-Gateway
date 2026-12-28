@@ -72,6 +72,7 @@ export type CreatePollingEngineOptions = {
   intervalRunner?: IntervalRunner;
   batchSize?: number;
   sleep?: SleepFn;
+  closeTimeoutMs?: number;
 };
 
 export type PollingEngine = {
@@ -92,6 +93,9 @@ type CarrierLoop = {
   lastErrorMessage: string | null;
 };
 
+type EngineState = "idle" | "starting" | "running" | "stopping" | "closed";
+
+const defaultCloseTimeoutMs = 10_000;
 const terminalShipmentStatuses: Array<"delivered" | "returned"> = ["delivered", "returned"];
 const defaultIntervalRunner: IntervalRunner = {
   setInterval: (run, intervalMs) => setInterval(run, intervalMs),
@@ -103,8 +107,12 @@ const defaultIntervalRunner: IntervalRunner = {
 export function sanitizePollingErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "Poll cycle failed";
   return raw
-    .replace(/https?:\/\/\S+/gi, "[url]")
-    .replace(/(api[_-]?key|token|secret|password)\s*[:=]\s*\S+/gi, "$1=[Redacted]")
+    .replace(/(?:https?|postgres(?:ql)?|rediss?|amqps?|nats):\/\/\S+/gi, "[url]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [Redacted]")
+    .replace(
+      /(["']?(?:api[_-]?key|token|secret|password|authorization)["']?\s*[:=]\s*["']?)(?!Bearer \[Redacted\])[^\s"',}]+/gi,
+      "$1[Redacted]"
+    )
     .slice(0, 200);
 }
 
@@ -196,10 +204,21 @@ export function createDefaultCarrierAdapterFactory(config: AppConfig): CarrierAd
 export function createPollingEngine(options: CreatePollingEngineOptions): PollingEngine {
   const logger = options.logger ?? defaultLogger;
   const intervalRunner = options.intervalRunner ?? defaultIntervalRunner;
+  const closeTimeoutMs = options.closeTimeoutMs ?? defaultCloseTimeoutMs;
+  if (!Number.isFinite(closeTimeoutMs) || closeTimeoutMs < 0) {
+    throw new RangeError("closeTimeoutMs must be a non-negative finite number");
+  }
+
   const loops = new Map<Carrier, CarrierLoop>();
   const activeCycles = new Set<Promise<unknown>>();
-  let started = false;
+  const closeController = new AbortController();
+  const closeSignal = closeController.signal;
+  let state: EngineState = "idle";
+  let closePromise: Promise<void> | undefined;
   let lastCycleAt: string | null = null;
+
+  const isStoppingOrClosed = (): boolean =>
+    state === "stopping" || state === "closed" || closeSignal.aborted;
 
   function resolveAdapter(config: CarrierPollingConfig): CarrierAdapter {
     const adapter = options.adapterFactory?.(config) ?? options.adapters?.[config.carrier];
@@ -220,11 +239,22 @@ export function createPollingEngine(options: CreatePollingEngineOptions): Pollin
       carrierErrors: 0,
       lastErrorMessage: null
     };
+    if (isStoppingOrClosed()) {
+      return summary;
+    }
+
     const activeShipments = await options.queryActiveShipments(config.carrier);
     summary.shipmentsPolled = activeShipments.length;
 
     for (const batch of batchActiveShipments(activeShipments, { batchSize: options.batchSize })) {
+      if (isStoppingOrClosed()) {
+        break;
+      }
       await pollBatch(batch, config, adapter, summary);
+    }
+
+    if (isStoppingOrClosed()) {
+      return summary;
     }
 
     logger.info(summary, "Polling cycle summary");
@@ -248,11 +278,24 @@ export function createPollingEngine(options: CreatePollingEngineOptions): Pollin
     summary: PollingCycleSummary
   ): Promise<void> {
     for (const shipment of batch) {
+      if (isStoppingOrClosed()) {
+        break;
+      }
       try {
         const events = await trackWithRetry(adapter, shipment, config, summary);
+        if (isStoppingOrClosed()) {
+          break;
+        }
         summary.eventsFound += events.length;
         await processEvents(events, shipment, config.carrier, summary);
       } catch (error) {
+        if (isStoppingOrClosed()) {
+          logger.info(
+            { carrier: config.carrier, shipmentId: shipment.id, trackingNumber: shipment.trackingNumber },
+            "Carrier tracking aborted during polling engine shutdown"
+          );
+          break;
+        }
         logger.error(
           { carrier: config.carrier, shipmentId: shipment.id, trackingNumber: shipment.trackingNumber, error },
           "Carrier tracking failed during poll cycle"
@@ -269,10 +312,18 @@ export function createPollingEngine(options: CreatePollingEngineOptions): Pollin
   ): Promise<NormalizedEvent[]> {
     return await withExponentialBackoff(
       async () => {
+        if (isStoppingOrClosed()) {
+          throw closeSignal.reason instanceof Error
+            ? closeSignal.reason
+            : new Error("Polling engine stopping");
+        }
         summary.carrierAttempts = (summary.carrierAttempts ?? 0) + 1;
         try {
-          return await adapter.track(shipment.trackingNumber);
+          return await adapter.track(shipment.trackingNumber, { signal: closeSignal });
         } catch (error) {
+          if (isStoppingOrClosed()) {
+            throw error;
+          }
           summary.errors += 1;
           summary.carrierErrors = (summary.carrierErrors ?? 0) + 1;
           summary.lastErrorMessage = sanitizePollingErrorMessage(error);
@@ -286,7 +337,8 @@ export function createPollingEngine(options: CreatePollingEngineOptions): Pollin
       {
         maxRetries: config.maxRetries,
         baseDelayMs: config.backoffBaseMs,
-        sleep: options.sleep
+        sleep: options.sleep,
+        signal: closeSignal
       }
     );
   }
@@ -298,6 +350,9 @@ export function createPollingEngine(options: CreatePollingEngineOptions): Pollin
     summary: PollingCycleSummary
   ): Promise<void> {
     for (const event of events) {
+      if (isStoppingOrClosed()) {
+        break;
+      }
       const input = toProcessorInput(event, shipment, carrier);
       const result = await options.processor.process(input);
 
@@ -341,54 +396,108 @@ export function createPollingEngine(options: CreatePollingEngineOptions): Pollin
 
   return {
     async start(): Promise<void> {
-      if (started) {
+      if (state === "running" || state === "starting" || isStoppingOrClosed()) {
         return;
       }
 
-      const configs = await options.loadEnabledCarrierConfigs();
-      const createdLoops: CarrierLoop[] = [];
-      for (const config of configs) {
-        const adapter = resolveAdapter(config);
-        const scheduler = new PollCycleScheduler({ carrier: config.carrier, logger });
-        const loop: CarrierLoop = {
-          config,
-          adapter,
-          scheduler,
-          intervalHandle: undefined,
-          lastCycleAt: null,
-          lastCycleStatus: null,
-          lastErrorMessage: null
-        };
-        createdLoops.push(loop);
-      }
+      state = "starting";
+      try {
+        const configs = await options.loadEnabledCarrierConfigs();
+        if (isStoppingOrClosed()) {
+          return;
+        }
 
-      for (const loop of createdLoops) {
-        loop.intervalHandle = intervalRunner.setInterval(() => {
-          void runTrackedCycle(loop);
-        }, loop.config.pollIntervalMs);
-        loops.set(loop.config.carrier, loop);
-      }
+        const createdLoops: CarrierLoop[] = [];
+        for (const config of configs) {
+          const adapter = resolveAdapter(config);
+          const scheduler = new PollCycleScheduler({ carrier: config.carrier, logger });
+          const loop: CarrierLoop = {
+            config,
+            adapter,
+            scheduler,
+            intervalHandle: undefined,
+            lastCycleAt: null,
+            lastCycleStatus: null,
+            lastErrorMessage: null
+          };
+          createdLoops.push(loop);
+        }
 
-      started = true;
-      logger.info({ carriersStarted: configs.length }, "Polling engine started");
+        if (isStoppingOrClosed()) {
+          return;
+        }
+
+        for (const loop of createdLoops) {
+          loop.intervalHandle = intervalRunner.setInterval(() => {
+            if (!isStoppingOrClosed()) {
+              void runTrackedCycle(loop);
+            }
+          }, loop.config.pollIntervalMs);
+          loops.set(loop.config.carrier, loop);
+        }
+
+        state = "running";
+        logger.info({ carriersStarted: configs.length }, "Polling engine started");
+      } catch (error) {
+        if (!isStoppingOrClosed()) {
+          state = "idle";
+        }
+        throw error;
+      }
     },
 
     stop(): void {
-      if (!started && loops.size === 0) {
+      if (isStoppingOrClosed() && loops.size === 0) {
         return;
+      }
+
+      state = "stopping";
+      if (!closeSignal.aborted) {
+        closeController.abort(new Error("Polling engine stopping"));
       }
 
       for (const loop of loops.values()) {
         intervalRunner.clearInterval(loop.intervalHandle);
       }
       loops.clear();
-      started = false;
       logger.info({}, "Polling engine stopped");
     },
 
     async close(): Promise<void> {
-      this.stop();
-      await Promise.allSettled([...activeCycles]);
+      if (closePromise) {
+        return closePromise;
+      }
+
+      closePromise = (async () => {
+        this.stop();
+
+        if (activeCycles.size > 0) {
+          const drainPromise = Promise.allSettled([...activeCycles]).then(() => "drained" as const);
+          let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+          const timeoutPromise = new Promise<"timed_out">((resolve) => {
+            timeoutHandle = setTimeout(() => resolve("timed_out"), closeTimeoutMs);
+            timeoutHandle.unref?.();
+          });
+
+          try {
+            const outcome = await Promise.race([drainPromise, timeoutPromise]);
+            if (outcome === "timed_out") {
+              logger.warn(
+                { activeCycles: activeCycles.size, closeTimeoutMs },
+                "Polling engine close timed out before all active cycles drained"
+              );
+            }
+          } finally {
+            if (timeoutHandle !== undefined) {
+              clearTimeout(timeoutHandle);
+            }
+          }
+        }
+
+        state = "closed";
+      })();
+
+      return closePromise;
     },
 
     async runCarrierCycle(carrier: Carrier): Promise<PollCycleResult<PollingCycleSummary>> {
@@ -401,13 +510,14 @@ export function createPollingEngine(options: CreatePollingEngineOptions): Pollin
     },
 
     getStatus(): PollingEngineStatus {
+      const running = state === "running";
       return {
         enabled: true,
-        running: started,
+        running,
         carriers: [...loops.values()].map((loop) => ({
           carrier: loop.config.carrier,
           pollIntervalMs: loop.config.pollIntervalMs,
-          running: started,
+          running,
           lastCycleAt: loop.lastCycleAt,
           lastCycleStatus: loop.lastCycleStatus,
           lastErrorMessage: loop.lastErrorMessage

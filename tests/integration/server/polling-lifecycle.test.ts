@@ -8,7 +8,7 @@ import { runMigrations } from "@/db/migrate.js";
 import { carrierConfigs, shipments, trackingEvents } from "@/db/schema.js";
 import { seedCarrierConfigs } from "@/db/seed.js";
 import { trackingEventsStreamName } from "@/events/stream.js";
-import { buildServer } from "@/server.js";
+import { buildServer, closeServerWithResources } from "@/server.js";
 import { apiKey, databaseUrl as defaultDatabaseUrl, redisUrl } from "../api/shipments.helpers.js";
 
 const dbName = `polling_lifecycle_${process.pid}_${Date.now()}`;
@@ -94,7 +94,9 @@ describe("server polling engine lifecycle and carrier_configs seed", () => {
   });
 
   afterEach(async () => {
-    await closeDatabaseClient(databaseClient);
+    if (!databaseClient.pool.ended) {
+      await closeDatabaseClient(databaseClient);
+    }
     await adminClient.query(
       "select pg_terminate_backend(pid) from pg_stat_activity where datname = $1 and pid <> pg_backend_pid()",
       [dbName]
@@ -266,6 +268,161 @@ describe("server polling engine lifecycle and carrier_configs seed", () => {
       await server.close().catch(() => undefined);
       await redisClient.del(trackingEventsStreamName).catch(() => undefined);
       await redisClient.quit();
+    }
+  }, 15_000);
+
+  it("tears down maintenanceJobs, pollingEngine, and publisher strictly before closing databaseClient", async () => {
+    await seedCarrierConfigs(databaseClient.db);
+    await databaseClient.db
+      .update(carrierConfigs)
+      .set({
+        enabled: true,
+        apiBaseUrl: mockCarrierUrl,
+        pollIntervalMs: 50,
+        maxRetries: 0,
+        backoffBaseMs: 1
+      })
+      .where(eq(carrierConfigs.carrier, "dpd"));
+
+    await databaseClient.db.insert(shipments).values({
+      trackingNumber: `${trackingNumber}_ORDER`,
+      carrier: "dpd",
+      currentStatus: "registered"
+    });
+
+    const events: string[] = [];
+    let gateShipmentsQuery = true;
+    let queryStarted!: () => void;
+    const queryStartedPromise = new Promise<void>((resolve) => {
+      queryStarted = resolve;
+    });
+    let releaseQuery!: () => void;
+    const queryGate = new Promise<void>((resolve) => {
+      releaseQuery = resolve;
+    });
+
+    const originalPoolEnd = databaseClient.pool.end.bind(databaseClient.pool);
+    const originalPoolQuery = databaseClient.pool.query.bind(databaseClient.pool);
+    const orderedPool = new Proxy(databaseClient.pool, {
+      get(target, prop, receiver) {
+        if (prop === "query") {
+          return (...args: unknown[]) => {
+            const firstArg = args[0];
+            const sqlText =
+              typeof firstArg === "string"
+                ? firstArg
+                : firstArg && typeof firstArg === "object" && "text" in firstArg
+                  ? String((firstArg as { text: unknown }).text)
+                  : "";
+
+            if (gateShipmentsQuery && sqlText.includes('"shipments"')) {
+              gateShipmentsQuery = false;
+              events.push("shipments_query_started");
+              queryStarted();
+              return queryGate.then(async () => {
+                const result = await (originalPoolQuery as (...queryArgs: unknown[]) => Promise<unknown>)(...args);
+                events.push("shipments_query_finished");
+                return result;
+              });
+            }
+
+            return (originalPoolQuery as (...queryArgs: unknown[]) => unknown)(...args);
+          };
+        }
+
+        if (prop === "end") {
+          return async () => {
+            events.push("db_pool_end");
+            return await originalPoolEnd();
+          };
+        }
+
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    });
+
+    const orderedDbClient: DatabaseClient = {
+      db: databaseClient.db,
+      pool: orderedPool
+    };
+    const originalDbQueryClient = (databaseClient.db as unknown as { $client: unknown }).$client;
+    (databaseClient.db as unknown as { $client: unknown }).$client = orderedPool;
+
+    // Also wrap session.client so Drizzle queries go through orderedPool
+    const session = (databaseClient.db as unknown as { session?: { client?: unknown } }).session;
+    const originalSessionClient = session?.client;
+    if (session) {
+      session.client = orderedPool;
+    }
+
+    const server = await buildServer({
+      logger: false,
+      databaseClient: orderedDbClient,
+      rateLimit: false,
+      config: {
+        server: {
+          port: 0,
+          host: "127.0.0.1",
+          nodeEnv: "test",
+          apiKeys: [apiKey],
+          demoMode: false
+        },
+        database: { url: databaseUrlFor(dbName) },
+        redis: { url: redisUrl },
+        carriers: {
+          dhl: {
+            apiKey: "",
+            apiBaseUrl: "https://api-eu.dhl.com/track/shipments",
+            pollIntervalMs: 60_000
+          },
+          dpd: {
+            apiBaseUrl: mockCarrierUrl,
+            pollIntervalMs: 50
+          },
+          gls: {
+            apiBaseUrl: "https://gls-group.com/app/service/open/rest/EU/en/rstt001",
+            pollIntervalMs: 60_000
+          }
+        },
+        polling: { enabled: true, batchSize: 10 },
+        websocket: { maxConnections: 100, heartbeatIntervalMs: 30_000 },
+        cleanup: { staleShipmentDays: 30, streamMaxLength: 10_000 },
+        logging: { level: "error" }
+      }
+    });
+
+    try {
+      await server.ready();
+      await queryStartedPromise;
+
+      const shutdownPromise = closeServerWithResources(server, {
+        maintenanceJobs: {
+          stop: async () => {
+            events.push("maintenance_stop");
+          }
+        },
+        databaseClient: orderedDbClient
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(events).toEqual(["shipments_query_started", "maintenance_stop"]);
+
+      releaseQuery();
+      await shutdownPromise;
+
+      expect(events).toEqual([
+        "shipments_query_started",
+        "maintenance_stop",
+        "shipments_query_finished",
+        "db_pool_end"
+      ]);
+    } finally {
+      releaseQuery();
+      (databaseClient.db as unknown as { $client: unknown }).$client = originalDbQueryClient;
+      if (session) {
+        session.client = originalSessionClient;
+      }
     }
   }, 15_000);
 });

@@ -28,7 +28,11 @@ export type NormalizedEvent = RawCarrierEvent & {
   dedupKey: string;
 };
 
+export type CarrierTrackOptions = {
+  signal?: AbortSignal;
+};
+
 export interface CarrierAdapter {
   readonly carrier: Carrier;
-  track(trackingNumber: string): Promise<NormalizedEvent[]>;
+  track(trackingNumber: string, options?: CarrierTrackOptions): Promise<NormalizedEvent[]>;
 }
